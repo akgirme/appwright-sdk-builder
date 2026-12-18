@@ -1,0 +1,54 @@
+name: Build Appwright SDK ZIP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout builder
+        uses: actions/checkout@v4
+
+      - name: Checkout Appwright
+        uses: actions/checkout@v4
+        with:
+          repository: blackpaw-studio/appwright
+          path: appwright
+
+      - name: Inspect Xcode
+        run: |
+          xcodebuild -version
+          xcode-select -p
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Verify SDK index
+        run: |
+          find appwright/scripts -name '*.json' -print
+          test -f appwright/scripts/make-sdk-slice.py
+
+      - name: Build SDK ZIP
+        run: |
+          INDEX="appwright/scripts/sdk-index/iphoneos-27.2.json"
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+
+          test -f "$INDEX"
+
+          python3 appwright/scripts/make-sdk-slice.py \
+            --zip appwright-sdk.zip \
+            --index "$INDEX" \
+            "$SDK"
+
+          shasum -a 256 appwright-sdk.zip
+
+      - name: Upload SDK ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: appwright-sdk
+          path: appwright-sdk.zip
+          retention-days: 3
