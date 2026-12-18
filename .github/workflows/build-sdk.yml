@@ -2,6 +2,15 @@ name: Build Appwright SDK ZIP
 
 on:
   workflow_dispatch:
+    inputs:
+      sdk_version:
+        description: "Choose iOS SDK version"
+        required: true
+        type: choice
+        options:
+          - "27.3"
+          - "27.2"
+        default: "27.3"
 
 permissions:
   contents: read
@@ -21,34 +30,77 @@ jobs:
           repository: blackpaw-studio/appwright
           path: appwright
 
-      - name: Inspect Xcode
+      - name: Select matching Xcode SDK
+        id: xcode
+        env:
+          TARGET_SDK: ${{ inputs.sdk_version }}
         run: |
+          set -euo pipefail
+
+          FOUND=""
+
+          for XCODE in /Applications/Xcode*.app; do
+            [ -d "$XCODE" ] || continue
+
+            DEV="$XCODE/Contents/Developer"
+
+            VERSION=$(DEVELOPER_DIR="$DEV" \
+              xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)
+
+            echo "$XCODE -> iOS SDK $VERSION"
+
+            if [ "$VERSION" = "$TARGET_SDK" ]; then
+              FOUND="$DEV"
+              break
+            fi
+          done
+
+          if [ -z "$FOUND" ]; then
+            echo "::error::No installed Xcode contains iOS SDK $TARGET_SDK"
+            exit 1
+          fi
+
+          echo "DEVELOPER_DIR=$FOUND" >> "$GITHUB_ENV"
+
+      - name: Verify SDK and index
+        env:
+          SDK_VERSION: ${{ inputs.sdk_version }}
+        run: |
+          set -euo pipefail
+
           xcodebuild -version
-          xcode-select -p
-          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Verify SDK index
-        run: |
-          find appwright/scripts -name '*.json' -print
-          test -f appwright/scripts/make-sdk-slice.py
-
-      - name: Build SDK ZIP
-        run: |
-          INDEX="appwright/scripts/sdk-index/iphoneos-27.2.json"
-          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          INDEX="appwright/scripts/sdk-index/iphoneos-${SDK_VERSION}.json"
 
           test -f "$INDEX"
+          test -f appwright/scripts/make-sdk-slice.py
+
+          echo "Using index: $INDEX"
+
+      - name: Generate SDK ZIP
+        env:
+          SDK_VERSION: ${{ inputs.sdk_version }}
+        run: |
+          set -euo pipefail
+
+          INDEX="appwright/scripts/sdk-index/iphoneos-${SDK_VERSION}.json"
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          OUTPUT="appwright-iphoneos-${SDK_VERSION}.zip"
 
           python3 appwright/scripts/make-sdk-slice.py \
-            --zip appwright-sdk.zip \
+            --zip "$OUTPUT" \
             --index "$INDEX" \
             "$SDK"
 
-          shasum -a 256 appwright-sdk.zip
+          shasum -a 256 "$OUTPUT" | tee "$OUTPUT.sha256"
 
-      - name: Upload SDK ZIP
+      - name: Upload SDK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: appwright-sdk
-          path: appwright-sdk.zip
+          name: appwright-iphoneos-${{ inputs.sdk_version }}
+          path: |
+            appwright-iphoneos-${{ inputs.sdk_version }}.zip
+            appwright-iphoneos-${{ inputs.sdk_version }}.zip.sha256
           retention-days: 3
+          if-no-files-found: error
